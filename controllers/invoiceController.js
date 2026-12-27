@@ -1,46 +1,5 @@
 const db = require('../database/db');
-const { calculateGST } = require('../utils/gstCalculator');
-const DOC_PREFIXES = {
-  TAX_INVOICE: 'INV',
-  BILL_OF_SUPPLY: 'BOS',
-  DELIVERY_CHALLAN: 'DC',
-  CREDIT_NOTE: 'CN',
-  DEBIT_NOTE: 'DN'
-};
 
-function getFinancialYear() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1; // 1-12
-  // Indian FY runs April to March
-  const startYear = month >= 4 ? year : year - 1;
-  const endYear = (startYear + 1).toString().slice(-2);
-  return `${startYear.toString().slice(-2)}-${endYear}`;
-}
-
-async function getNextInvoiceNumber(db, docType = 'TAX_INVOICE') {
-  const prefix = DOC_PREFIXES[docType] || 'INV';
-  const fy = getFinancialYear();
-  const pattern = `${prefix}/${fy}/%`;
-
-  // Fetch all matching numbers for this doc_type and FY
-  const rows = await db.all(
-    `SELECT invoice_no FROM invoices WHERE invoice_no LIKE ?`,
-    [pattern]
-  );
-
-  let maxSeq = 0;
-  for (const row of rows) {
-    const parts = (row.invoice_no || '').split('/');
-    const seq = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(seq) && seq > maxSeq) {
-      maxSeq = seq;
-    }
-  }
-
-  const nextSeq = String(maxSeq + 1).padStart(3, '0');
-  return `${prefix}/${fy}/${nextSeq}`; // e.g., INV/26-27/001, CN/26-27/001
-}
 class InvoiceController {
   // Get all invoices with customer details
   static async getAll(req, res) {
@@ -61,7 +20,7 @@ class InvoiceController {
       
       if (error) throw error;
       
-      const rows = data.map(invoice => ({
+      const rows = (data || []).map(invoice => ({
         ...invoice,
         customer_name: invoice.customers?.name || '',
         customer_gstin: invoice.customers?.gstin || '',
@@ -70,7 +29,7 @@ class InvoiceController {
         customer_state_code: invoice.customers?.state_code || ''
       }));
       
-      res.json(rows || []);
+      res.json(rows);
     } catch (error) {
       console.error('Get invoices error:', error);
       res.status(500).json({ error: error.message });
@@ -96,53 +55,54 @@ class InvoiceController {
     }
   }
 
-  // Get next invoice number
+  // Get next invoice number (numeric safe max calculation)
   static async getNextNumber(req, res) {
     try {
       const { data, error } = await db
         .from('invoices')
         .select('number')
-        .eq('series', req.params.series)
-        .order('number', { ascending: false })
-        .limit(1);
+        .eq('series', req.params.series);
       
       if (error) throw error;
       
-      const maxNum = data?.[0]?.number || 0;
-      res.json({ next_number: Number(maxNum) + 1 });
+      const maxNum = (data || []).reduce((max, row) => {
+        const n = parseInt(row.number, 10);
+        return !isNaN(n) && n > max ? n : max;
+      }, 0);
+
+      res.json({ next_number: maxNum + 1 });
     } catch (error) {
       console.error('Get next number error:', error);
       res.status(500).json({ error: error.message });
     }
   }
 
-  // ✅ HELPER: Calculate GST per line using HSN rate from DB
-  // Table: 'hsn', Columns: hsn_code, gst_rate_percent, exempt_for_bos
+  // Calculate GST per line using HSN rate from DB
   static async calcTotalsFromLines(lines, customer, type) {
-    // Collect unique HSN codes from lines
-    const hsnCodes = [...new Set(lines.map(l => l.hsn_code).filter(Boolean))];
+    const hsnCodes = [...new Set(lines.map(l => String(l.hsn_code || '').trim()).filter(Boolean))];
     
     let hsnMap = {};
     if (hsnCodes.length > 0) {
       const { data: hsnRows, error: hsnError } = await db
-        .from('hsn')                          // ✅ correct table name
-        .select('hsn_code, gst_rate_percent, exempt_for_bos')  // ✅ correct columns
-        .in('hsn_code', hsnCodes);            // ✅ correct column
+        .from('hsn')
+        .select('hsn_code, gst_rate_percent, exempt_for_bos')
+        .in('hsn_code', hsnCodes);
       
       if (hsnError) {
         console.error('HSN lookup error:', hsnError.message);
       }
 
       (hsnRows || []).forEach(h => {
-        hsnMap[h.hsn_code] = {
-          rate: parseFloat(h.gst_rate_percent) || 0,  // ✅ correct column
-          exempt: h.exempt_for_bos || false            // ✅ correct column
+        hsnMap[String(h.hsn_code).trim()] = {
+          rate: parseFloat(h.gst_rate_percent) || 0,
+          exempt: Boolean(h.exempt_for_bos)
         };
       });
     }
 
-    const isIntraState = customer.state_code === '24'; // Gujarat = intra-state
-    const isTaxInvoice = type === 'TAX_INVOICE';
+    const isIntraState = String(customer.state_code || '24') === '24'; // Gujarat = intra-state
+    // Tax applies to TAX_INVOICE, CREDIT_NOTE, and DEBIT_NOTE (not BILL_OF_SUPPLY or DELIVERY_CHALLAN)
+    const isTaxableDoc = ['TAX_INVOICE', 'CREDIT_NOTE', 'DEBIT_NOTE'].includes(type);
 
     let taxableValue = 0;
     let cgstAmount = 0;
@@ -153,19 +113,18 @@ class InvoiceController {
       const lineAmount = (parseFloat(line.qty) || 0) * (parseFloat(line.rate) || 0);
       taxableValue += lineAmount;
 
-      const hsnInfo = hsnMap[line.hsn_code] || { rate: 0, exempt: false };
-      const gstRate = hsnInfo.rate;   // e.g. 5, 12, 18
+      const code = String(line.hsn_code || '').trim();
+      const hsnInfo = hsnMap[code] || { rate: 0, exempt: false };
+      const gstRate = hsnInfo.rate;
       const isExempt = hsnInfo.exempt;
 
       let lineCgst = 0, lineSgst = 0, lineIgst = 0;
 
-      if (isTaxInvoice && !isExempt && gstRate > 0) {
+      if (isTaxableDoc && !isExempt && gstRate > 0) {
         if (isIntraState) {
-          // Intra-state Gujarat: CGST + SGST (each = gstRate/2)
           lineCgst = lineAmount * (gstRate / 2) / 100;
           lineSgst = lineAmount * (gstRate / 2) / 100;
         } else {
-          // Inter-state: IGST = full gstRate
           lineIgst = lineAmount * gstRate / 100;
         }
       }
@@ -199,16 +158,20 @@ class InvoiceController {
     };
   }
 
-  // Create invoice
+  // Create invoice / document
   static async create(req, res) {
-    const { type, series, number, date, customer_id, truck_no, cash_credit, lines } = req.body;
+    const {
+      type, series, number, date, customer_id, truck_no, cash_credit,
+      ref_invoice_no, ref_invoice_date, reason,
+      challan_purpose, transporter_name, eway_bill_no,
+      lines
+    } = req.body;
 
     if (!lines || lines.length === 0) {
       return res.status(400).json({ error: 'No lines provided' });
     }
 
     try {
-      // Get customer
       const { data: customer, error: customerError } = await db
         .from('customers')
         .select('*')
@@ -219,28 +182,33 @@ class InvoiceController {
         return res.status(400).json({ error: 'Customer not found' });
       }
 
-      // ✅ Calculate GST using correct HSN rates from DB
       const totals = await InvoiceController.calcTotalsFromLines(lines, customer, type);
 
-      // Use provided number or generate next
-      let finalNumber = number;
-      if (!finalNumber) {
-        const { data: maxRow } = await db
+      // Use provided number or generate next safely
+      let finalNumber = number ? parseInt(number, 10) : null;
+      if (!finalNumber || isNaN(finalNumber)) {
+        const { data: numRows } = await db
           .from('invoices')
           .select('number')
-          .eq('series', series)
-          .order('number', { ascending: false })
-          .limit(1);
-        
-        finalNumber = (Number(maxRow?.[0]?.number) || 0) + 1;
+          .eq('series', series);
+        const maxNum = (numRows || []).reduce((max, row) => {
+          const n = parseInt(row.number, 10);
+          return !isNaN(n) && n > max ? n : max;
+        }, 0);
+        finalNumber = maxNum + 1;
       }
 
-      // Create invoice record
       const { data: invoiceData, error: invoiceError } = await db
         .from('invoices')
         .insert([{
-          type, series, number: finalNumber, date, 
+          type, series, number: finalNumber, date,
           customer_id, truck_no, cash_credit,
+          ref_invoice_no: ref_invoice_no || null,
+          ref_invoice_date: ref_invoice_date || null,
+          reason: reason || null,
+          challan_purpose: challan_purpose || null,
+          transporter_name: transporter_name || null,
+          eway_bill_no: eway_bill_no || null,
           taxable_value: totals.taxableValue,
           cgst_amount: totals.cgstAmount,
           sgst_amount: totals.sgstAmount,
@@ -254,7 +222,6 @@ class InvoiceController {
       if (invoiceError) throw invoiceError;
       const invoiceId = invoiceData.id;
 
-      // Save invoice lines
       const linesData = totals.processedLines.map(line => ({
         invoice_id: invoiceId,
         hsn_code: line.hsn_code,
@@ -271,7 +238,6 @@ class InvoiceController {
       
       if (linesError) throw linesError;
 
-      console.log(`✅ Invoice created: ID ${invoiceId}, GST calculated from HSN rates`);
       res.json({
         id: invoiceId,
         series,
@@ -281,7 +247,7 @@ class InvoiceController {
         cgst_amount: totals.cgstAmount,
         sgst_amount: totals.sgstAmount,
         igst_amount: totals.igstAmount,
-        message: 'Invoice created'
+        message: 'Document created'
       });
     } catch (error) {
       console.error('Create invoice error:', error);
@@ -289,29 +255,36 @@ class InvoiceController {
     }
   }
 
-  // Update invoice
+  // Update invoice / document
   static async update(req, res) {
     const invoiceId = req.params.id;
-    const { type, series, number, date, customer_id, truck_no, cash_credit, lines } = req.body;
+    const {
+      type, series, number, date, customer_id, truck_no, cash_credit,
+      ref_invoice_no, ref_invoice_date, reason,
+      challan_purpose, transporter_name, eway_bill_no,
+      lines
+    } = req.body;
     try {
-      // Delete old lines
       await db.from('invoice_lines').delete().eq('invoice_id', invoiceId);
 
-      // Get customer
       const { data: customer } = await db
         .from('customers')
         .select('*')
         .eq('id', customer_id)
         .single();
 
-      // ✅ Calculate GST using correct HSN rates from DB
       const totals = await InvoiceController.calcTotalsFromLines(lines, customer, type);
 
-      // Update invoice record
       const { error } = await db
         .from('invoices')
         .update({
           type, series, number, date, customer_id, truck_no, cash_credit,
+          ref_invoice_no: ref_invoice_no || null,
+          ref_invoice_date: ref_invoice_date || null,
+          reason: reason || null,
+          challan_purpose: challan_purpose || null,
+          transporter_name: transporter_name || null,
+          eway_bill_no: eway_bill_no || null,
           taxable_value: totals.taxableValue,
           cgst_amount: totals.cgstAmount,
           sgst_amount: totals.sgstAmount,
@@ -322,7 +295,6 @@ class InvoiceController {
         .eq('id', invoiceId);
       if (error) throw error;
 
-      // Insert updated lines
       const linesData = totals.processedLines.map(line => ({
         invoice_id: invoiceId,
         hsn_code: line.hsn_code,
@@ -339,7 +311,7 @@ class InvoiceController {
         series,
         number,
         grand_total: totals.grandTotal,
-        message: 'Invoice updated'
+        message: 'Document updated'
       });
     } catch (error) {
       res.status(500).json({ error: error.message });
