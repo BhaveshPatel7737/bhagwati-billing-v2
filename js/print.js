@@ -664,7 +664,7 @@ function generateInvoiceHTML(invoice, lines) {
           </tr>
           <tr>
             <td class="d-label">Payment:</td>
-            <td class="d-val">${invoice.cash_credit || 'Credit'} ${invoice.cash_credit === 'Cash' ? '' : ''}</td>
+            <td class="d-val">${invoice.cash_credit || 'Credit'} ${invoice.cash_credit === 'Cash' ? '' : '(30 Days)'}</td>
           </tr>
           <tr>
             <td class="d-label">Place of Supply:</td>
