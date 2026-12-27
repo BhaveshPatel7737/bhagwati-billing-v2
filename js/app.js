@@ -1,6 +1,5 @@
 // API Configuration
-const API_BASE = 'https://bhagwati-billing.onrender.com/api';  // âœ… LIVE
-
+const API_BASE = 'https://bhagwati-billing.onrender.com/api';  // LIVE
 
 // Global App State
 const App = {
@@ -22,7 +21,7 @@ const App = {
     // Tab switching
     document.querySelectorAll('.tab-button').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        this.switchTab(e.target.dataset.tab);
+        this.switchTab(e.currentTarget.dataset.tab);
       });
     });
     
@@ -75,8 +74,15 @@ const App = {
         break;
       case 'invoices-create':
         Customer.loadForDropdown();
-        Invoice.suggestNextNumber();
-        Invoice.addLine(); // Add first line
+        if (!Invoice.editingId) {
+          Invoice.suggestNextNumber();
+        }
+        // FIX: Only add a default line if there are currently no lines
+        const container = document.getElementById('invoice-lines-container');
+        if (container && container.children.length === 0) {
+          Invoice.addLine();
+        }
+        Invoice.calculateTotals();
         break;
       case 'invoices-list':
         Invoice.loadList();
@@ -90,10 +96,15 @@ const App = {
       await Customer.loadAll();
       await HSN.loadAll();
 
-      await Customer.loadForDropdown(); 
+      await Customer.loadForDropdown();
       await Invoice.suggestNextNumber();
-      Invoice.addLine(); // Add first invoice line
 
+      // Only add initial line if container is empty
+      const container = document.getElementById('invoice-lines-container');
+      if (container && container.children.length === 0) {
+        Invoice.addLine();
+      }
+      Invoice.handleDocTypeChange();
     } catch (error) {
       this.showMessage('Error loading initial data', 'error');
     }
@@ -123,7 +134,10 @@ const App = {
     });
     
     // Set invoice date to today
-    document.getElementById('inv-date').valueAsDate = now;
+    const dateInput = document.getElementById('inv-date');
+    if (dateInput && !dateInput.value) {
+      dateInput.valueAsDate = now;
+    }
   },
   
   // API Helper - GET
@@ -163,12 +177,9 @@ const App = {
     if (!response.ok) throw new Error(`API Error: ${response.status}`);
     return response.json();
   }
-
 };
-
 
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
   App.init();
 });
-
