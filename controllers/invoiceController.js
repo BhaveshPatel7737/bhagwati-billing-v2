@@ -1,6 +1,46 @@
 const db = require('../database/db');
 const { calculateGST } = require('../utils/gstCalculator');
+const DOC_PREFIXES = {
+  TAX_INVOICE: 'INV',
+  BILL_OF_SUPPLY: 'BOS',
+  DELIVERY_CHALLAN: 'DC',
+  CREDIT_NOTE: 'CN',
+  DEBIT_NOTE: 'DN'
+};
 
+function getFinancialYear() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1; // 1-12
+  // Indian FY runs April to March
+  const startYear = month >= 4 ? year : year - 1;
+  const endYear = (startYear + 1).toString().slice(-2);
+  return `${startYear.toString().slice(-2)}-${endYear}`;
+}
+
+async function getNextInvoiceNumber(db, docType = 'TAX_INVOICE') {
+  const prefix = DOC_PREFIXES[docType] || 'INV';
+  const fy = getFinancialYear();
+  const pattern = `${prefix}/${fy}/%`;
+
+  // Fetch all matching numbers for this doc_type and FY
+  const rows = await db.all(
+    `SELECT invoice_no FROM invoices WHERE invoice_no LIKE ?`,
+    [pattern]
+  );
+
+  let maxSeq = 0;
+  for (const row of rows) {
+    const parts = (row.invoice_no || '').split('/');
+    const seq = parseInt(parts[parts.length - 1], 10);
+    if (!isNaN(seq) && seq > maxSeq) {
+      maxSeq = seq;
+    }
+  }
+
+  const nextSeq = String(maxSeq + 1).padStart(3, '0');
+  return `${prefix}/${fy}/${nextSeq}`; // e.g., INV/26-27/001, CN/26-27/001
+}
 class InvoiceController {
   // Get all invoices with customer details
   static async getAll(req, res) {
