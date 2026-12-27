@@ -66,9 +66,12 @@
         <div class="form-row">
           <div class="form-group">
             <label>Type *</label>
-            <select id="inv-type">
+            <select id="inv-type" onchange="Invoice.handleDocTypeChange()">
               <option value="TAX_INVOICE">Tax Invoice</option>
               <option value="BILL_OF_SUPPLY">Bill of Supply</option>
+              <option value="DELIVERY_CHALLAN">Delivery Challan</option>
+              <option value="CREDIT_NOTE">Credit Note</option>
+              <option value="DEBIT_NOTE">Debit Note</option>
             </select>
           </div>
           
@@ -77,6 +80,9 @@
             <select id="inv-series" onchange="Invoice.suggestNextNumber()">
               <option value="TAX">TAX</option>
               <option value="BOS">BOS</option>
+              <option value="DC">DC</option>
+              <option value="CN">CN</option>
+              <option value="DN">DN</option>
             </select>
           </div>
           
@@ -95,7 +101,7 @@
         <div class="form-row">
           <div class="form-group">
             <label>Customer *</label>
-            <select id="inv-customer" required>
+            <select id="inv-customer" onchange="Invoice.calculateTotals()" required>
               <option value="">Select Customer</option>
             </select>
           </div>
@@ -111,6 +117,51 @@
               <option value="Credit">Credit</option>
               <option value="Cash">Cash</option>
             </select>
+          </div>
+        </div>
+
+        <!-- Conditional Fields: Credit Note / Debit Note -->
+        <div id="ref-invoice-fields" class="form-row" style="display:none; background:#f8f9fa; padding:12px; border-radius:6px; margin-bottom:15px;">
+          <div class="form-group">
+            <label>Original Invoice No.</label>
+            <input type="text" id="inv-ref-no" placeholder="e.g., TAX/12">
+          </div>
+          <div class="form-group">
+            <label>Original Invoice Date</label>
+            <input type="date" id="inv-ref-date">
+          </div>
+          <div class="form-group">
+            <label>Reason</label>
+            <select id="inv-reason">
+              <option value="">Select Reason</option>
+              <option value="Sales Return">Sales Return</option>
+              <option value="Rate Difference">Rate Difference</option>
+              <option value="Post-Sale Discount">Post-Sale Discount</option>
+              <option value="Damaged in Transit">Damaged in Transit</option>
+              <option value="Short-Billed Quantity">Short-Billed Quantity</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Conditional Fields: Delivery Challan -->
+        <div id="challan-fields" class="form-row" style="display:none; background:#f8f9fa; padding:12px; border-radius:6px; margin-bottom:15px;">
+          <div class="form-group">
+            <label>Purpose of Movement</label>
+            <select id="inv-challan-purpose">
+              <option value="Supply on Approval">Supply on Approval</option>
+              <option value="Job Work">Job Work</option>
+              <option value="Return of Goods">Return of Goods</option>
+              <option value="Transport Other Than Supply">Transport Other Than Supply</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Transporter Name</label>
+            <input type="text" id="inv-transporter" placeholder="Transporter / Logistics">
+          </div>
+          <div class="form-group">
+            <label>E-Way Bill No.</label>
+            <input type="text" id="inv-eway" placeholder="12-digit EWB No.">
           </div>
         </div>
 
@@ -237,6 +288,15 @@
         <button class="invoice-subtab" data-type="BILL_OF_SUPPLY" onclick="Invoice.switchInvoiceType('BILL_OF_SUPPLY')">
           📄 Bill of Supply
         </button>
+        <button class="invoice-subtab" data-type="DELIVERY_CHALLAN" onclick="Invoice.switchInvoiceType('DELIVERY_CHALLAN')">
+          🚚 Delivery Challan
+        </button>
+        <button class="invoice-subtab" data-type="CREDIT_NOTE" onclick="Invoice.switchInvoiceType('CREDIT_NOTE')">
+          ↩️ Credit Note
+        </button>
+        <button class="invoice-subtab" data-type="DEBIT_NOTE" onclick="Invoice.switchInvoiceType('DEBIT_NOTE')">
+          ➕ Debit Note
+        </button>
       </div>
 
       <!-- Invoice Tables Container -->
@@ -284,6 +344,54 @@
                 <tr>
                   <td colspan="7" class="loading">Loading bills of supply...</td>
                 </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Delivery Challan Table -->
+        <div id="delivery-challan-container" class="invoice-type-container" style="display:none;">
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>Challan No</th><th>Date</th><th>Customer</th><th>Truck No</th><th>Grand Total</th><th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="delivery-challan-tbody">
+                <tr><td colspan="7" class="loading">Loading delivery challans...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Credit Note Table -->
+        <div id="credit-note-container" class="invoice-type-container" style="display:none;">
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>Note No</th><th>Date</th><th>Customer</th><th>Truck No</th><th>Grand Total</th><th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="credit-note-tbody">
+                <tr><td colspan="7" class="loading">Loading credit notes...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Debit Note Table -->
+        <div id="debit-note-container" class="invoice-type-container" style="display:none;">
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>Note No</th><th>Date</th><th>Customer</th><th>Truck No</th><th>Grand Total</th><th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="debit-note-tbody">
+                <tr><td colspan="7" class="loading">Loading debit notes...</td></tr>
               </tbody>
             </table>
           </div>
